@@ -2,13 +2,13 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 # 1行目のCONFIG設定行をスキップして、2行目をヘッダーとしてCSVを読み込む
-df = pd.read_csv('results_diabetes_2.csv', skiprows=1)
+df = pd.read_csv('results_toy_5.csv', skiprows=1)
 
 # x軸のデータ（1列目: 'epoch'）を取得
 x = df['epoch']
 
 # mode選択
-mode = "3" # "4" , "3" , "2"
+mode = "4" # "4" , "3" , "2"
 
 # グラフを描画するための設定 (3つのalphaについてループで処理)
 alpha_values = [0.5, 1.0, 2.0]

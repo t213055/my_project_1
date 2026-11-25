@@ -267,20 +267,17 @@ class DBRBM:
         self.hidden_bias += self.learning_rate * dc
         self.weights += self.learning_rate * dw
 
-    def update_exact(self, batch_data, ln_Z, cd_k=1):
-        batch_size = batch_data.shape[0] #与えられたデータからbatch_sizeを取得するか、CONFIGから取得するか。
-        print("batch_size", batch_size)
-        v0, h0_expected, _, _ = self.cd(batch_data, k=cd_k)
-        
+    def expectation(self, ln_Z):
         # 期待値の厳密計算
         E_v = np.zeros(self.num_visible)
         E_h = np.zeros(self.num_hidden)
         E_vh = np.zeros((self.num_visible, self.num_hidden))
-        print("E_v.shape", E_v.shape,"E_h.shape", E_h.shape,"E_vh.shape", E_vh.shape)
+        # print("E_v.shape", E_v.shape,"E_h.shape", E_h.shape,"E_vh.shape", E_vh.shape)
 
-        if alpha < 1.58: # α < 1.58の場合
+        if (self.num_hidden / self.num_visible) <= (np.log(3) / np.log(2)): # α < 1.58の場合
             # XとYに共通する部分Φ_iを計算
-            _H_all = self._all; print("_H_all.shape", _H_all.shape)
+            _H_all = self._all
+            # print("_H_all.shape", _H_all.shape)
             phi = _H_all @ self.weights.T + self.visible_bias
             # Yを計算するためにphiの絶対値を計算
             abs_phi = np.abs(phi)#; print("abs_phi\n", abs_phi)
@@ -290,24 +287,82 @@ class DBRBM:
             sum_all_phi = np.sum(term_phi, axis=1)
             term_B = _H_all @ self.hidden_bias #ベクトルに転置の概念はない
 
-            print("phi.shape", phi.shape, "abs_phi.shape", abs_phi.shape, "term_phi.shape", term_phi.shape, "hidden_bias.shape", self.hidden_bias.shape)
+            # print("phi.shape", phi.shape, "abs_phi.shape", abs_phi.shape, "term_phi.shape", term_phi.shape, "hidden_bias.shape", self.hidden_bias.shape)
             # Xはphiのk番目の要素
             # Yは term_A, term_B, ln_Z の2項からできている
             # term_A は |phi_i|+ln(1+exp(|phi_i|)+exp(-2|phi_i|)) ※i=kは除く
                 # i=kを除く → （iについて総和 - k番目の要素）
             # term_B は c_j * h_j のjについての和
 
+            #<v_k> 可視変数の期待値計算
             for k in range(self.num_visible):
                 X = phi[:, k]
                 Y = sum_all_phi - term_phi[:, k] + term_B - ln_Z
                 # if k == 0: print("X.shape", X.shape, "Y.shape", Y.shape)
                 A = X + Y; B = -X + Y
                 # if k == 0: print("A", A); print("B", B)
-                E_v[k] = np.sum(np.exp(A) + np.exp(B))
-            # print("E_v.shape", E_v.shape)
-            # print("E_v\n", E_v)
+                E_v[k] = np.sum(np.exp(A) - np.exp(B))
+                
+                #<v_k * h_l> 可視変数と隠れ変数の積の期待値
+                P_h = np.exp(A) - np.exp(B)
+                for l in range(self.num_hidden):
+                    E = _H_all[:,l] * P_h
+                    # if k == 0 and l == 0: print("_H_all[:,l].shape", _H_all[:,l].shape, "P_h.shape", P_h.shape); print("E_vh.shape", E.shape, "np.sum(E_vh).shape", np.sum(E).shape)
+                    E_vh[k, l] = np.sum(E)
+
+
+            #<h_l> 隠れ変数の期待値計算
+            Y = sum_all_phi + term_B - ln_Z
+            P_h = np.exp(Y)
+            for l in range(self.num_hidden):
+                E_h[l] = np.sum(_H_all[:, l] * P_h)
+
+            return E_v, E_h, E_vh
+
         else:
             pass
+
+    def update_exact(self, batch_data, ln_Z, cd_k=1):
+        batch_size = batch_data.shape[0] #与えられたデータからbatch_sizeを取得するか、CONFIGから取得するか。
+        print("batch_size", batch_size)
+        v0, h0_expected, _, _ = self.cd(batch_data, k=cd_k)
+        
+        # # 期待値の厳密計算
+        # E_v = np.zeros(self.num_visible)
+        # E_h = np.zeros(self.num_hidden)
+        # E_vh = np.zeros((self.num_visible, self.num_hidden))
+        # print("E_v.shape", E_v.shape,"E_h.shape", E_h.shape,"E_vh.shape", E_vh.shape)
+
+        # if alpha < 1.58: # α < 1.58の場合
+        #     # XとYに共通する部分Φ_iを計算
+        #     _H_all = self._all; print("_H_all.shape", _H_all.shape)
+        #     phi = _H_all @ self.weights.T + self.visible_bias
+        #     # Yを計算するためにphiの絶対値を計算
+        #     abs_phi = np.abs(phi)#; print("abs_phi\n", abs_phi)
+        #     term_phi = abs_phi + np.log(1 + np.exp(-abs_phi) + np.exp(-2*abs_phi))#; print("term_phi\n", term_phi)
+            
+        #     # iについて和をとる　（※後でk番目の要素を引くことでi≠kを実現する）
+        #     sum_all_phi = np.sum(term_phi, axis=1)
+        #     term_B = _H_all @ self.hidden_bias #ベクトルに転置の概念はない
+
+        #     print("phi.shape", phi.shape, "abs_phi.shape", abs_phi.shape, "term_phi.shape", term_phi.shape, "hidden_bias.shape", self.hidden_bias.shape)
+        #     # Xはphiのk番目の要素
+        #     # Yは term_A, term_B, ln_Z の2項からできている
+        #     # term_A は |phi_i|+ln(1+exp(|phi_i|)+exp(-2|phi_i|)) ※i=kは除く
+        #         # i=kを除く → （iについて総和 - k番目の要素）
+        #     # term_B は c_j * h_j のjについての和
+
+        #     for k in range(self.num_visible):
+        #         X = phi[:, k]
+        #         Y = sum_all_phi - term_phi[:, k] + term_B - ln_Z
+        #         # if k == 0: print("X.shape", X.shape, "Y.shape", Y.shape)
+        #         A = X + Y; B = -X + Y
+        #         # if k == 0: print("A", A); print("B", B)
+        #         E_v[k] = np.sum(np.exp(A) + np.exp(B))
+        #     # print("E_v.shape", E_v.shape)
+        #     # print("E_v\n", E_v)
+        # else:
+        #     pass
 
     #評価指標：対数尤度関数（厳密計算）
     def log_likelihood(self, train_data, ln_Z):
@@ -467,7 +522,10 @@ for alpha, beta in zip(CONFIG["alpha_list"], CONFIG["beta_max"]):
                 #     ll_array[trial, epoch] = ll
 
                 # model.update_sgd(batch_data)
-                model.update_exact(batch_data, ln_Z)
+                E_v, E_h, E_vh = model.expectation(ln_Z)
+                print("E_v.shape", E_v.shape, "\nE_h.shape", E_h.shape,"\nE_vh.shape", E_vh.shape)
+                print("E_v\n", E_v, "\nE_h\n", E_h,"\nE_vh\n", E_vh)
+                # model.update_exact(batch_data, ln_Z)
 
                 if (epoch+1) % prog == 0:
                     print("■", end="", flush=True)

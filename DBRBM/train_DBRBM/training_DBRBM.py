@@ -9,29 +9,32 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import itertools #対数尤度関数（分配関数）計算時、隠れ変数の和をとる場合に使用
 import csv
+import sys
 from sklearn.datasets import load_diabetes
 from sklearn.datasets import load_wine
+
 
 # 実験設定の記述（人工データ）
 CONFIG = {
     "num_visible": 10, 
-    "alpha_list": [0.5, 1.0, 2.0],
+    #"alpha_list": [0.5, 1.0, 2.0],
+    "alpha_list": [1.0],
     "lerning_rate": 0.01,   # ← 少し大きめにして学習速度の差を開かせる
     "num_epochs": 100,      # ← 収束までの過程が見える程度の長さに
     "cd_k": 1,
     "batch_size": 32,       # ← 標準的なバッチサイズで勾配を安定させる
-    "TRIALS": 200,           # ← 乱数によるブレを消すため、最低10回は平均をとる
+    "TRIALS": 30,           # ← 乱数によるブレを消すため、最低10回は平均をとる
     # 教師モデルの設定
     "num_samples": 1000,    # ← データ数を増やして真の分布を安定させる
     "burn_in_steps": 1000,
     "teacher_beta": 3.0,
     "teacher_bias_scale": 0.5,
-    "output_path": "results_toy_3.csv", 
-    "update_method": "sgd" #"exact" or "adam" or "sgd"
+    "output_path": "results_toy_5.csv", 
+    "update_method": "exact" #"exact" or "adam" or "sgd"
 }
 
-# if CONFIG["update_method"] == "exact":
-#     CONFIG["batch_size"] = CONFIG["num_samples"]  # exact法では、全データを使うためバッチサイズはデータ数と同じにする
+if CONFIG["update_method"] == "exact":
+    CONFIG["batch_size"] = CONFIG["num_samples"]  # exact法では、全データを使うためバッチサイズはデータ数と同じにする
 
 
 # train_data = load_diabetes()  # データセットをロード
@@ -241,7 +244,7 @@ class DBRBM:
         # ①を用いるのは、サンプリングによるノイズを避けるため
         return v0, h0_expected, vk, hk
 
-    #勾配更新（勾配上昇法 or adamを選択可能）
+    #パラメータ更新（勾配上昇法 or adamを選択可能）
     def update_sgd(self, batch_data, cd_k=1):
         batch_size = batch_data.shape[0] #与えられたデータからbatch_sizeを取得するか、CONFIGから取得するか。
         # print("batch_size", batch_size)
@@ -266,28 +269,113 @@ class DBRBM:
         self.hidden_bias += self.learning_rate * dc
         self.weights += self.learning_rate * dw
 
-    #評価指標：対数尤度関数（厳密計算）
-    def log_likelihood(self, train_data):
-        n_samples = train_data.shape[0]
-        # print("n_samples", n_samples)
-        # print("train_data.shape", train_data.shape)
-        # print("visible_bias.shape", self.visible_bias.shape)
-        # print("hidden_bias.shape", self.hidden_bias.shape)
-        # print("weights.shape", self.weights.shape)
-        # a = train_data @ self.visible_bias
-        # b = train_data @ self.weights + self.hidden_bias
-        # c = np.log(2 * np.cosh(b))
-        # d = np.sum(c, axis=1)
-        # e = np.mean(a + d, axis=0)
-        # print("a\n", a, "\nb\n", b, "\nc\n", c, "\nd\n", d, "\ne\n", e)
+    #期待値の厳密計算
+    def expectation(self, ln_Z):
+        # 期待値の厳密計算
+        E_v = np.zeros(self.num_visible)
+        E_h = np.zeros(self.num_hidden)
+        E_vh = np.zeros((self.num_visible, self.num_hidden))
+        # print("E_v.shape", E_v.shape,"E_h.shape", E_h.shape,"E_vh.shape", E_vh.shape)
 
+        if (self.num_hidden / self.num_visible) <= (np.log(3) / np.log(2)): # α < 1.58の場合
+            # XとYに共通する部分Φ_iを計算
+            _H_all = self._all
+            # print("_H_all.shape", _H_all.shape)
+            phi = _H_all @ self.weights.T + self.visible_bias
+            # Yを計算するためにphiの絶対値を計算
+            abs_phi = np.abs(phi)#; print("abs_phi\n", abs_phi)
+            term_phi = abs_phi + np.log(1 + np.exp(-abs_phi) + np.exp(-2*abs_phi))#; print("term_phi\n", term_phi)
+            
+            # iについて和をとる　（※後でk番目の要素を引くことでi≠kを実現する）
+            sum_all_phi = np.sum(term_phi, axis=1)
+            term_B = _H_all @ self.hidden_bias #ベクトルに転置の概念はない
+
+            # print("phi.shape", phi.shape, "abs_phi.shape", abs_phi.shape, "term_phi.shape", term_phi.shape, "hidden_bias.shape", self.hidden_bias.shape)
+            # Xはphiのk番目の要素
+            # Yは term_A, term_B, ln_Z の2項からできている
+            # term_A は |phi_i|+ln(1+exp(|phi_i|)+exp(-2|phi_i|)) ※i=kは除く
+                # i=kを除く → （iについて総和 - k番目の要素）
+            # term_B は c_j * h_j のjについての和
+
+            #<v_k> 可視変数の期待値計算
+            for k in range(self.num_visible):
+                X = phi[:, k]
+                Y = sum_all_phi - term_phi[:, k] + term_B - ln_Z
+                # if k == 0: print("X.shape", X.shape, "Y.shape", Y.shape)
+                A = X + Y; B = -X + Y
+                # if k == 0: print("A", A); print("B", B)
+                E_v[k] = np.sum(np.exp(A) - np.exp(B))
+                
+                #<v_k * h_l> 可視変数と隠れ変数の積の期待値
+                P_h = np.exp(A) - np.exp(B)
+                for l in range(self.num_hidden):
+                    E = _H_all[:,l] * P_h
+                    # if k == 0 and l == 0: print("_H_all[:,l].shape", _H_all[:,l].shape, "P_h.shape", P_h.shape); print("E_vh.shape", E.shape, "np.sum(E_vh).shape", np.sum(E).shape)
+                    E_vh[k, l] = np.sum(E)
+
+
+            #<h_l> 隠れ変数の期待値計算
+            Y = sum_all_phi + term_B - ln_Z
+            P_h = np.exp(Y)
+            for l in range(self.num_hidden):
+                E_h[l] = np.sum(_H_all[:, l] * P_h)
+
+            return E_v, E_h, E_vh
+
+        else:
+            pass
+    
+    #厳密計算した勾配を用いてパラメータ更新
+    def update_exact(self, E_v, E_h, E_vh, batch_data):
+        batch_size = batch_data.shape[0] #与えられたデータからbatch_sizeを取得するか、CONFIGから取得するか。
+        
+        #フルバッチ学習のためバッチサイズ＝サンプル数でなければ強制終了
+        if batch_size == CONFIG["num_samples"]:
+            v0 = batch_data
+            h0_expected, _ = self.sample_h(v0)
+        else:
+            sys.exit("Error: update_exact requires full-batch data.")
+
+        db = np.mean(v0, axis=0) - E_v
+        # print("db.shape", db.shape)
+        dc = np.mean(h0_expected, axis=0) - E_h
+        # print("dc.shape", dc.shape)
+        dw = np.dot(v0.T, h0_expected)/batch_size - E_vh
+        # print("dw.shape", dw.shape)
+
+        self.visible_bias += self.learning_rate * db
+        self.hidden_bias += self.learning_rate * dc
+        self.weights += self.learning_rate * dw
+    
+    #評価指標：対数尤度関数（厳密計算）
+    # def log_likelihood(self, train_data):
+    #     n_samples = train_data.shape[0]
+    #     # print("n_samples", n_samples)
+    #     # print("train_data.shape", train_data.shape)
+    #     # print("visible_bias.shape", self.visible_bias.shape)
+    #     # print("hidden_bias.shape", self.hidden_bias.shape)
+    #     # print("weights.shape", self.weights.shape)
+    #     # a = train_data @ self.visible_bias
+    #     # b = train_data @ self.weights + self.hidden_bias
+    #     # c = np.log(2 * np.cosh(b))
+    #     # d = np.sum(c, axis=1)
+    #     # e = np.mean(a + d, axis=0)
+    #     # print("a\n", a, "\nb\n", b, "\nc\n", c, "\nd\n", d, "\ne\n", e)
+
+    #     p_term = np.mean(train_data @ self.visible_bias + np.sum(np.log(2 * np.cosh(train_data @ self.weights + self.hidden_bias)), axis=1), axis=0)
+    #     #print("p_term", p_term)
+
+    #     n_term = self.ln_Z()
+
+    #     return p_term - n_term
+    
+    def log_likelihood(self, train_data, ln_Z):
+        n_samples = train_data.shape[0]
         p_term = np.mean(train_data @ self.visible_bias + np.sum(np.log(2 * np.cosh(train_data @ self.weights + self.hidden_bias)), axis=1), axis=0)
         #print("p_term", p_term)
 
-        n_term = self.ln_Z()
+        return p_term - ln_Z
 
-        return p_term - n_term
-    
     def ln_Z(self):
         
         w = self.weights
@@ -350,8 +438,6 @@ class DBRBM:
             
             ln_Z = psi_max + np.log(np.sum(term_C))
         return ln_Z
-        
-    # def exact_expectation(self):
 
 
 #main文
@@ -414,6 +500,7 @@ for alpha, beta in zip(CONFIG["alpha_list"], CONFIG["beta_max"]):
             
             prog = epochs/10
 
+            #勾配を厳密計算する場合
             if CONFIG["update_method"] == "exact":
                 print("update_method: exact")
                 batch_size = CONFIG["batch_size"] #: データセットのバッチサイズ
@@ -427,14 +514,18 @@ for alpha, beta in zip(CONFIG["alpha_list"], CONFIG["beta_max"]):
                     ln_Z = model.ln_Z()
 
                     if(epoch % 1 == 0):
-                        ll = model.log_likelihood(train_data)
+                        ll = model.log_likelihood(train_data, ln_Z)
                         ll_array[trial, epoch] = ll
 
-                    model.update_exact(batch_data)
+                    E_v, E_h, E_vh = model.expectation(ln_Z)
+                    # print("E_v.shape", E_v.shape, "\nE_h.shape", E_h.shape,"\nE_vh.shape", E_vh.shape)
+                    # print("E_v\n", E_v, "\nE_h\n", E_h,"\nE_vh\n", E_vh)
+                    model.update_exact(E_v, E_h, E_vh, batch_data)
 
                     if (epoch+1) % prog == 0:
                         print("■", end="", flush=True)
 
+            #勾配を近似する場合
             elif CONFIG["update_method"] == "sgd":
                 # print("update_method: sgd")
                 batch_size = CONFIG["batch_size"] #: データセットのバッチサイズ
