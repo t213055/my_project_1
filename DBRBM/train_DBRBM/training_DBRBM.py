@@ -17,28 +17,24 @@ from sklearn.datasets import load_wine
 # 実験設定の記述（人工データ）
 CONFIG = {
     "num_visible": 10, 
-    #"alpha_list": [0.5, 1.0, 2.0],
-    "alpha_list": [1.0],
+    "alpha_list": [0.5, 1.0, 2.0],
+    # "alpha_list": [2.0],
     "lerning_rate": 0.01,   # ← 少し大きめにして学習速度の差を開かせる
     "num_epochs": 100,      # ← 収束までの過程が見える程度の長さに
     "cd_k": 1,
     "batch_size": 32,       # ← 標準的なバッチサイズで勾配を安定させる
-    "TRIALS": 30,           # ← 乱数によるブレを消すため、最低10回は平均をとる
+    "TRIALS": 50,           # ← 乱数によるブレを消すため、最低10回は平均をとる
     # 教師モデルの設定
     "num_samples": 1000,    # ← データ数を増やして真の分布を安定させる
     "burn_in_steps": 1000,
     "teacher_beta": 3.0,
     "teacher_bias_scale": 0.5,
-    "output_path": "results_toy_5.csv", 
+    "output_path": "results_toy_7.csv", 
     "update_method": "exact" #"exact" or "adam" or "sgd"
 }
 
-if CONFIG["update_method"] == "exact":
-    CONFIG["batch_size"] = CONFIG["num_samples"]  # exact法では、全データを使うためバッチサイズはデータ数と同じにする
-
-
 # train_data = load_diabetes()  # データセットをロード
-# # train_data = load_wine()
+# train_data = load_wine()
 # X = train_data.data
 # Y = train_data.target
 # print("train_data.data.shape", X.shape)
@@ -55,20 +51,22 @@ if CONFIG["update_method"] == "exact":
 # # 実験設定（実データ）
 # CONFIG = {
 #     "num_visible": len(df.columns), 
-#     "alpha_list": [0.5, 1.0, 2.0],
+#     "alpha_list": [1.0],
 #     "lerning_rate": 0.01,   # ← 少し大きめにして学習速度の差を開かせる
 #     "num_epochs":100,      # ← 収束までの過程が見える程度の長さに
 #     "cd_k": 1,
 #     "batch_size": 16,       # ← 標準的なバッチサイズで勾配を安定させる
-#     "TRIALS": 50,         # ← 乱数によるブレを消すため、最低10回は平均をとる
+#     "TRIALS": 30,         # ← 乱数によるブレを消すため、最低10回は平均をとる
 #     # 教師モデルの設定
 #     "num_samples": len(df),    # ← データ数を増やして真の分布を安定させる
 #     "burn_in_steps": 1000,
-#     # "teacher_beta": 3.0,
-#     # "teacher_bias_scale": 0.5,
-#     "output_path": "results_diabetes_2.csv",
-#     "update_method": "sgd"  # 勾配更新方法を指定（"sgd" または "adam"）
+#     "output_path": "results_wine_2.csv",
+#     "update_method": "exact"  # 勾配更新方法を指定（"sgd" または "exact"）
 # }
+
+
+if CONFIG["update_method"] == "exact":
+    CONFIG["batch_size"] = CONFIG["num_samples"]  # exact法では、全データを使うためバッチサイズはデータ数と同じにする
 
 #可視変数はalphaの値によって変わるので、alphaの関数として記述している？
 #main文で、num_hidden = CONFIG["num_hidden"](alpha) のように使用する。
@@ -78,6 +76,8 @@ CONFIG["beta_max"] = [
     1.66967 if alpha == 0.5 else
     # 1.68779 if alpha == 0.5 else #diabetesデータセット使用時は可視変数が奇数になるので、転移点が少しずれる
     1.59095 if alpha == 1.0 else
+    1.58758 if alpha == 1.5 else
+    # 1.58676 if alpha == 1.5 else #diabetesデータセット使用時は可視変数が奇数になるので、転移点が少しずれる
     1.60357 if alpha == 2.0 else
     None
     for alpha in CONFIG["alpha_list"]
@@ -323,8 +323,55 @@ class DBRBM:
             return E_v, E_h, E_vh
 
         else:
-            pass
-    
+            # XとYに共通する部分Φ_iを計算
+            _V_all = self._all
+            # print("_V_all.shape", _V_all.shape)
+            phi = _V_all @ self.weights + self.hidden_bias
+            # print("phi.shape", phi.shape)
+            # Yを計算するためにphiの絶対値を計算
+            abs_phi = np.abs(phi)#; print("abs_phi\n", abs_phi)
+            term_phi = abs_phi + np.log(1 + np.exp(-2*abs_phi))#; print("term_phi\n", term_phi)
+            
+            # # jについて和をとる　（※後で\ell番目の要素を引くことでj≠\ellを実現する）
+            sum_all_phi = np.sum(term_phi, axis=1)
+            term_B = _V_all @ self.visible_bias #ベクトルに転置の概念はない
+
+            # print("phi.shape", phi.shape, "abs_phi.shape", abs_phi.shape, "term_phi.shape", term_phi.shape, "visible_bias.shape", self.visible_bias.shape)
+            # Xはphiのl番目の要素
+            # Yは term_A, term_B, ln_Z の2項からできている
+            # term_A は |phi_j|+exp(-2|phi_j|)) ※j=lは除く
+                # j=lを除く → （jについて総和 - l番目の要素）
+            # term_B は b_i * v_i のiについての和
+
+            #<h_l> 隠れ変数の期待値計算
+            for l in range(self.num_hidden):
+                X = phi[:, l]
+                Y = sum_all_phi - term_phi[:, l] + term_B - ln_Z
+                # if l == 0: print("X.shape", X.shape, "Y.shape", Y.shape)
+                A = X + Y; B = -X + Y
+                diff = np.exp(A) - np.exp(B)
+                # if l== 0: print("A", A); print("B", B)
+
+                # E_h[l] = np.sum(np.exp(A) - np.exp(B))
+                E_h[l] = np.sum(diff)
+                
+                #<v_k * h_l> 可視変数と隠れ変数の積の期待値
+                # P_v = np.exp(A) - np.exp(B)
+                # for k in range(self.num_visible):
+                #     E = _V_all[:,k] * P_v
+                #     # if k == 0 and l == 0: print("_V_all[:,k].shape", _V_all[:,k].shape, "P_v.shape", P_v.shape); print("E_vh.shape", E.shape, "np.sum(E_vh).shape", np.sum(E).shape)
+                #     E_vh[k, l] = np.sum(E)
+                E_vh[:,l] = _V_all.T @ diff
+
+            # <v_k> 可視変数の期待値計算
+            Y = sum_all_phi + term_B - ln_Z
+            P_v = np.exp(Y)
+            # for k in range(self.num_visible):
+            #     E_v[k] = np.sum(_V_all[:, k] * P_v)
+            E_v = _V_all.T @ P_v
+
+            return E_v, E_h, E_vh
+
     #厳密計算した勾配を用いてパラメータ更新
     def update_exact(self, E_v, E_h, E_vh, batch_data):
         batch_size = batch_data.shape[0] #与えられたデータからbatch_sizeを取得するか、CONFIGから取得するか。
@@ -346,28 +393,6 @@ class DBRBM:
         self.visible_bias += self.learning_rate * db
         self.hidden_bias += self.learning_rate * dc
         self.weights += self.learning_rate * dw
-    
-    #評価指標：対数尤度関数（厳密計算）
-    # def log_likelihood(self, train_data):
-    #     n_samples = train_data.shape[0]
-    #     # print("n_samples", n_samples)
-    #     # print("train_data.shape", train_data.shape)
-    #     # print("visible_bias.shape", self.visible_bias.shape)
-    #     # print("hidden_bias.shape", self.hidden_bias.shape)
-    #     # print("weights.shape", self.weights.shape)
-    #     # a = train_data @ self.visible_bias
-    #     # b = train_data @ self.weights + self.hidden_bias
-    #     # c = np.log(2 * np.cosh(b))
-    #     # d = np.sum(c, axis=1)
-    #     # e = np.mean(a + d, axis=0)
-    #     # print("a\n", a, "\nb\n", b, "\nc\n", c, "\nd\n", d, "\ne\n", e)
-
-    #     p_term = np.mean(train_data @ self.visible_bias + np.sum(np.log(2 * np.cosh(train_data @ self.weights + self.hidden_bias)), axis=1), axis=0)
-    #     #print("p_term", p_term)
-
-    #     n_term = self.ln_Z()
-
-    #     return p_term - n_term
     
     def log_likelihood(self, train_data, ln_Z):
         n_samples = train_data.shape[0]
@@ -447,7 +472,7 @@ epochs = CONFIG["num_epochs"]
 
 results_dict = {"epoch": np.arange(epochs)}
 
-# # データを3値化（-1, 0, 1）する
+# データを3値化（-1, 0, 1）する
 # df = df.apply(discretize_to_ternary)
 # df = df.values  # DataFrameをNumPy配列に変換
 # print(df[:, 1])
@@ -524,39 +549,69 @@ for alpha, beta in zip(CONFIG["alpha_list"], CONFIG["beta_max"]):
 
                     if (epoch+1) % prog == 0:
                         print("■", end="", flush=True)
-
+            
             #勾配を近似する場合
-            elif CONFIG["update_method"] == "sgd":
-                # print("update_method: sgd")
+            if CONFIG["update_method"] == "sgd":
+                print("update_method: sgd")
                 batch_size = CONFIG["batch_size"] #: データセットのバッチサイズ
-                #n_samples : データセットのサンプル数
 
                 for epoch in range(epochs):
-                    #print(f"===== epoch : {epoch} =====")
-                    
+                    # print(f"===== epoch : {epoch} =====")
+
+                    # 分配関数の計算
+                    ln_Z = model.ln_Z()
+
                     #各epochでデータをシャッフル
                     indices = np.random.permutation(n_samples)
                     # print("indices", indices)
                     shuffled_data = train_data[indices]
                     # print("train_data\n", shuffled_data)
 
+                    if(epoch % 1 == 0):
+                        ll = model.log_likelihood(train_data, ln_Z)
+                        ll_array[trial, epoch] = ll
+                    
                     for i in range(0, n_samples, batch_size):
                         batch_data = shuffled_data[i : i + batch_size]
                         model.update_sgd (batch_data, cd_k=1)
-                    
-                    if(epoch % 1 == 0):
-                        ll = model.log_likelihood(train_data)
-                        ll_array[trial, epoch] = ll
-                    
+
                     if (epoch+1) % prog == 0:
                         print("■", end="", flush=True)
-                print()
+
+        #     #勾配を近似する場合
+        #     elif CONFIG["update_method"] == "sgd":
+        #         # print("update_method: sgd")
+        #         batch_size = CONFIG["batch_size"] #: データセットのバッチサイズ
+        #         #n_samples : データセットのサンプル数
+
+        #         for epoch in range(epochs):
+        #             #print(f"===== epoch : {epoch} =====")
+                    
+        #             #各epochでデータをシャッフル
+        #             indices = np.random.permutation(n_samples)
+        #             # print("indices", indices)
+        #             shuffled_data = train_data[indices]
+        #             # print("train_data\n", shuffled_data)
+
+        #             for i in range(0, n_samples, batch_size):
+        #                 batch_data = shuffled_data[i : i + batch_size]
+        #                 model.update_sgd (batch_data, cd_k=1)
+                    
+        #             if(epoch % 1 == 0):
+        #                 ln_Z = model.ln_Z()
+        #                 ll = model.log_likelihood(train_data, ln_Z)
+        #                 ll_array[trial, epoch] = ll
+                    
+        #             if (epoch+1) % prog == 0:
+        #                 print("■", end="", flush=True)
+        #         print()
         ll_mean = np.mean(ll_array, axis=0)
         # print()
         # データを用意
         x = np.arange(epochs)
         y = ll_mean
         results_dict[label] = ll_mean
+
 # 単純にcsvファイルに出力
 df = pd.DataFrame(results_dict)
 df.to_csv(path, index=False, encoding='utf-8')
