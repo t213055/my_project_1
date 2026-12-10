@@ -2,7 +2,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 # 1行目のCONFIG設定行をスキップして、2行目をヘッダーとしてCSVを読み込む
-df = pd.read_csv('results_toy_6.csv', skiprows=1)
+df = pd.read_csv('results.csv', skiprows=1)
 # df = pd.read_csv('results_diabetes_3.csv', skiprows=1)
 # df = pd.read_csv('results_wine_2.csv', skiprows=1)
 

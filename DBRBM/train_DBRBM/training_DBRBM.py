@@ -17,20 +17,20 @@ from sklearn.datasets import load_wine
 # 実験設定の記述（人工データ）
 CONFIG = {
     "num_visible": 10, 
-    "alpha_list": [0.5, 1.0, 2.0],
-    # "alpha_list": [2.0],
+    "alpha_list": [2.0], # ← αの値をリストで指定
     "lerning_rate": 0.01,   # ← 少し大きめにして学習速度の差を開かせる
     "num_epochs": 100,      # ← 収束までの過程が見える程度の長さに
     "cd_k": 1,
     "batch_size": 32,       # ← 標準的なバッチサイズで勾配を安定させる
-    "TRIALS": 50,           # ← 乱数によるブレを消すため、最低10回は平均をとる
+    "TRIALS": 10,           # ← 乱数によるブレを消すため、最低10回は平均をとる
     # 教師モデルの設定
     "num_samples": 1000,    # ← データ数を増やして真の分布を安定させる
     "burn_in_steps": 1000,
     "teacher_beta": 3.0,
     "teacher_bias_scale": 0.5,
-    "output_path": "results_toy_7.csv", 
-    "update_method": "exact" #"exact" or "adam" or "sgd"
+    "output_path": "results.csv", 
+    "gradient_method": "exact", # "cd" or "exact"
+    "optimizer": "sgd" # "sgd" or "adam"
 }
 
 # train_data = load_diabetes()  # データセットをロード
@@ -61,11 +61,11 @@ CONFIG = {
 #     "num_samples": len(df),    # ← データ数を増やして真の分布を安定させる
 #     "burn_in_steps": 1000,
 #     "output_path": "results_wine_2.csv",
-#     "update_method": "exact"  # 勾配更新方法を指定（"sgd" または "exact"）
+#     "gradient_method": "exact"  # 勾配更新方法を指定（"sgd" または "exact"）
 # }
 
 
-if CONFIG["update_method"] == "exact":
+if CONFIG["gradient_method"] == "exact":
     CONFIG["batch_size"] = CONFIG["num_samples"]  # exact法では、全データを使うためバッチサイズはデータ数と同じにする
 
 #可視変数はalphaの値によって変わるので、alphaの関数として記述している？
@@ -244,31 +244,6 @@ class DBRBM:
         # ①を用いるのは、サンプリングによるノイズを避けるため
         return v0, h0_expected, vk, hk
 
-    #パラメータ更新（勾配上昇法 or adamを選択可能）
-    def update_sgd(self, batch_data, cd_k=1):
-        batch_size = batch_data.shape[0] #与えられたデータからbatch_sizeを取得するか、CONFIGから取得するか。
-        # print("batch_size", batch_size)
-        v0, h0_expected, vk_sample, hk_sample = self.cd(batch_data, k=cd_k)
-        # print(
-        #     "v0.shape",v0.shape ,
-        #     "\nh0_expected.shape", h0_expected.shape,
-        #     "\nvk_expected.shape", vk_expected.shape,
-        #     "\nhk_expected.shape", hk_expected.shape
-        #     )
-        
-        #勾配計算
-        db = np.mean(v0, axis=0) - np.mean(vk_sample, axis=0)
-        # print("db.shape", db.shape)
-        dc = np.mean(h0_expected, axis=0) - np.mean(hk_sample, axis=0)
-        # print("dc.shape", dc.shape)
-        dw = np.dot(v0.T, h0_expected)/batch_size - np.dot(vk_sample.T, hk_sample)/batch_size
-        # print("dw.shape", dw.shape)
-        
-        #パラメータ更新
-        self.visible_bias += self.learning_rate * db
-        self.hidden_bias += self.learning_rate * dc
-        self.weights += self.learning_rate * dw
-
     #期待値の厳密計算
     def expectation(self, ln_Z):
         # 期待値の厳密計算
@@ -372,24 +347,33 @@ class DBRBM:
 
             return E_v, E_h, E_vh
 
-    #厳密計算した勾配を用いてパラメータ更新
-    def update_exact(self, E_v, E_h, E_vh, batch_data):
-        batch_size = batch_data.shape[0] #与えられたデータからbatch_sizeを取得するか、CONFIGから取得するか。
-        
-        #フルバッチ学習のためバッチサイズ＝サンプル数でなければ強制終了
-        if batch_size == CONFIG["num_samples"]:
+    # パラメータ更新（勾配計算：cd / exact の両対応）
+    def update_sgd(self, batch_data, ln_Z=None):
+        batch_size = batch_data.shape[0]
+
+        # 1. 勾配の計算（cd近似 or 厳密計算）
+        if CONFIG["gradient_method"] == "exact":
+            if batch_size != CONFIG["num_samples"]:
+                sys.exit("Error: exact gradient requires full-batch data.")
+            if ln_Z is None:
+                ln_Z = self.ln_Z()
+
             v0 = batch_data
             h0_expected, _ = self.sample_h(v0)
-        else:
-            sys.exit("Error: update_exact requires full-batch data.")
+            E_v, E_h, E_vh = self.expectation(ln_Z)
 
-        db = np.mean(v0, axis=0) - E_v
-        # print("db.shape", db.shape)
-        dc = np.mean(h0_expected, axis=0) - E_h
-        # print("dc.shape", dc.shape)
-        dw = np.dot(v0.T, h0_expected)/batch_size - E_vh
-        # print("dw.shape", dw.shape)
+            db = np.mean(v0, axis=0) - E_v
+            dc = np.mean(h0_expected, axis=0) - E_h
+            dw = np.dot(v0.T, h0_expected) / batch_size - E_vh
 
+        elif CONFIG["gradient_method"] == "cd":
+            v0, h0_expected, vk_sample, hk_sample = self.cd(batch_data, k=CONFIG["cd_k"])
+
+            db = np.mean(v0, axis=0) - np.mean(vk_sample, axis=0)
+            dc = np.mean(h0_expected, axis=0) - np.mean(hk_sample, axis=0)
+            dw = np.dot(v0.T, h0_expected) / batch_size - np.dot(vk_sample.T, hk_sample) / batch_size
+
+        # 2. パラメータ更新（共通）
         self.visible_bias += self.learning_rate * db
         self.hidden_bias += self.learning_rate * dc
         self.weights += self.learning_rate * dw
@@ -499,7 +483,7 @@ for alpha, beta in zip(CONFIG["alpha_list"], CONFIG["beta_max"]):
     # beta_max / np.sqrt(num_visible + num_hidden)
 
     beta_conditions = [
-        (f"{alpha}_fix", np.sqrt(n_v + n_h)*0.1),
+        # (f"{alpha}_fix", np.sqrt(n_v + n_h)*0.1),
         (f"{alpha}_/4", beta/4),
         (f"{alpha}_1", beta),
         (f"{alpha}_4", 4*beta)
@@ -525,86 +509,31 @@ for alpha, beta in zip(CONFIG["alpha_list"], CONFIG["beta_max"]):
             
             prog = epochs/10
 
-            #勾配を厳密計算する場合
-            if CONFIG["update_method"] == "exact":
-                print("update_method: exact")
-                batch_size = CONFIG["batch_size"] #: データセットのバッチサイズ
+            batch_size = CONFIG["batch_size"] #: データセットのバッチサイズ
+            # if CONFIG["gradient_method"] == "cd":
+            if CONFIG["optimizer"] == "sgd":
 
                 for epoch in range(epochs):
-                    # print(f"===== epoch : {epoch} =====")
-                    batch_data = train_data
-
-                    # 分配関数の計算
-                    # 厳密計算で分配関数の対数の計算を1回で抑えられるように、対数尤度関数計算→分配関数計算の順にしようとしているが、cd法を用いた勾配更新でも同じ順番でも変わらないのでは？
+                    # 1. 分配関数と対数尤度の計算（全手法共通・エポックあたり1回）
                     ln_Z = model.ln_Z()
-
-                    if(epoch % 1 == 0):
+                    if epoch % 1 == 0:
                         ll = model.log_likelihood(train_data, ln_Z)
                         ll_array[trial, epoch] = ll
 
-                    E_v, E_h, E_vh = model.expectation(ln_Z)
-                    # print("E_v.shape", E_v.shape, "\nE_h.shape", E_h.shape,"\nE_vh.shape", E_vh.shape)
-                    # print("E_v\n", E_v, "\nE_h\n", E_h,"\nE_vh\n", E_vh)
-                    model.update_exact(E_v, E_h, E_vh, batch_data)
-
-                    if (epoch+1) % prog == 0:
-                        print("■", end="", flush=True)
-            
-            #勾配を近似する場合
-            if CONFIG["update_method"] == "sgd":
-                print("update_method: sgd")
-                batch_size = CONFIG["batch_size"] #: データセットのバッチサイズ
-
-                for epoch in range(epochs):
-                    # print(f"===== epoch : {epoch} =====")
-
-                    # 分配関数の計算
-                    ln_Z = model.ln_Z()
-
-                    #各epochでデータをシャッフル
+                    # 2. データのシャッフルとミニバッチ学習
+                    # （exactのときは batch_size == n_samples なのでループは1回だけ回る）
                     indices = np.random.permutation(n_samples)
-                    # print("indices", indices)
                     shuffled_data = train_data[indices]
-                    # print("train_data\n", shuffled_data)
 
-                    if(epoch % 1 == 0):
-                        ll = model.log_likelihood(train_data, ln_Z)
-                        ll_array[trial, epoch] = ll
-                    
                     for i in range(0, n_samples, batch_size):
                         batch_data = shuffled_data[i : i + batch_size]
-                        model.update_sgd (batch_data, cd_k=1)
+                        model.update_sgd(batch_data, ln_Z=ln_Z)
 
-                    if (epoch+1) % prog == 0:
+                    if (epoch + 1) % prog == 0:
                         print("■", end="", flush=True)
+            else:
+                sys.exit("Error: Unsupported optimizer. Please choose 'sgd'.")
 
-        #     #勾配を近似する場合
-        #     elif CONFIG["update_method"] == "sgd":
-        #         # print("update_method: sgd")
-        #         batch_size = CONFIG["batch_size"] #: データセットのバッチサイズ
-        #         #n_samples : データセットのサンプル数
-
-        #         for epoch in range(epochs):
-        #             #print(f"===== epoch : {epoch} =====")
-                    
-        #             #各epochでデータをシャッフル
-        #             indices = np.random.permutation(n_samples)
-        #             # print("indices", indices)
-        #             shuffled_data = train_data[indices]
-        #             # print("train_data\n", shuffled_data)
-
-        #             for i in range(0, n_samples, batch_size):
-        #                 batch_data = shuffled_data[i : i + batch_size]
-        #                 model.update_sgd (batch_data, cd_k=1)
-                    
-        #             if(epoch % 1 == 0):
-        #                 ln_Z = model.ln_Z()
-        #                 ll = model.log_likelihood(train_data, ln_Z)
-        #                 ll_array[trial, epoch] = ll
-                    
-        #             if (epoch+1) % prog == 0:
-        #                 print("■", end="", flush=True)
-        #         print()
         ll_mean = np.mean(ll_array, axis=0)
         # print()
         # データを用意
