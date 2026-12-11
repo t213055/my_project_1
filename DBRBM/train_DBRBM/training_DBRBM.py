@@ -17,20 +17,26 @@ from sklearn.datasets import load_wine
 # 実験設定の記述（人工データ）
 CONFIG = {
     "num_visible": 10, 
-    "alpha_list": [2.0], # ← αの値をリストで指定
-    "lerning_rate": 0.01,   # ← 少し大きめにして学習速度の差を開かせる
+    "alpha_list": [0.5, 1.0, 2.0], # ← αの値をリストで指定
+    "lerning_rate": 0.001,   # ← 少し大きめにして学習速度の差を開かせる
     "num_epochs": 100,      # ← 収束までの過程が見える程度の長さに
     "cd_k": 1,
     "batch_size": 32,       # ← 標準的なバッチサイズで勾配を安定させる
-    "TRIALS": 10,           # ← 乱数によるブレを消すため、最低10回は平均をとる
+    "TRIALS": 100,           # ← 乱数によるブレを消すため、最低10回は平均をとる
     # 教師モデルの設定
     "num_samples": 1000,    # ← データ数を増やして真の分布を安定させる
     "burn_in_steps": 1000,
     "teacher_beta": 3.0,
     "teacher_bias_scale": 0.5,
-    "output_path": "results.csv", 
+    "output_path": "results_toy_8.csv", 
     "gradient_method": "exact", # "cd" or "exact"
-    "optimizer": "sgd" # "sgd" or "adam"
+    "optimizer": "adam", # "sgd" or "adam"
+
+    # ===== 【Adam追加】Adamのハイパーパラメータ（optimizer="adam"のときのみ使用） =====
+    "adam_beta1": 0.9,      # 1次モーメント（勾配の移動平均）の減衰率
+    "adam_beta2": 0.999,    # 2次モーメント（勾配の2乗の移動平均）の減衰率
+    "adam_eps": 1e-8,       # ゼロ除算防止用の微小値
+    # ===== 【Adam追加】ここまで =====
 }
 
 # train_data = load_diabetes()  # データセットをロード
@@ -150,6 +156,19 @@ class DBRBM:
         self.weights = np.random.normal(0, beta_max / np.sqrt(num_visible + num_hidden), (num_visible, num_hidden)) # std = beta_max / sqrt(num_visible + num_hidden)
         self.visible_bias = np.zeros(num_visible)
         self.hidden_bias = np.zeros(num_hidden)
+
+
+        # ===== 【Adam追加】Adam用の状態変数の初期化 =====
+        # モデルを作るたびに0から始まる（trial・β条件ごとにリセットされる）
+        self.adam_t = 0                              # 更新回数（バイアス補正に使用）
+        self.m_w = np.zeros_like(self.weights)       # 重みの1次モーメント
+        self.v_w = np.zeros_like(self.weights)       # 重みの2次モーメント
+        self.m_b = np.zeros_like(self.visible_bias)  # 可視バイアスの1次モーメント
+        self.v_b = np.zeros_like(self.visible_bias)  # 可視バイアスの2次モーメント
+        self.m_c = np.zeros_like(self.hidden_bias)   # 隠れバイアスの1次モーメント
+        self.v_c = np.zeros_like(self.hidden_bias)   # 隠れバイアスの2次モーメント
+        # ===== 【Adam追加】ここまで =====
+
 
         if teacher == False:
             if (num_hidden / num_visible) <= (np.log(3)/np.log(2)):
@@ -377,7 +396,65 @@ class DBRBM:
         self.visible_bias += self.learning_rate * db
         self.hidden_bias += self.learning_rate * dc
         self.weights += self.learning_rate * dw
-    
+
+
+    # ===== 【Adam追加】Adamによるパラメータ更新 =====
+    # 勾配の計算部分（1.）は update_sgd と同じ。パラメータ更新部分（2.）だけがAdamになっている
+    def update_adam(self, batch_data, ln_Z=None):
+        batch_size = batch_data.shape[0]
+
+        # 1. 勾配の計算（cd近似 or 厳密計算）※update_sgd と同じ
+        if CONFIG["gradient_method"] == "exact":
+            if batch_size != CONFIG["num_samples"]:
+                sys.exit("Error: exact gradient requires full-batch data.")
+            if ln_Z is None:
+                ln_Z = self.ln_Z()
+
+            v0 = batch_data
+            h0_expected, _ = self.sample_h(v0)
+            E_v, E_h, E_vh = self.expectation(ln_Z)
+
+            db = np.mean(v0, axis=0) - E_v
+            dc = np.mean(h0_expected, axis=0) - E_h
+            dw = np.dot(v0.T, h0_expected) / batch_size - E_vh
+
+        elif CONFIG["gradient_method"] == "cd":
+            v0, h0_expected, vk_sample, hk_sample = self.cd(batch_data, k=CONFIG["cd_k"])
+
+            db = np.mean(v0, axis=0) - np.mean(vk_sample, axis=0)
+            dc = np.mean(h0_expected, axis=0) - np.mean(hk_sample, axis=0)
+            dw = np.dot(v0.T, h0_expected) / batch_size - np.dot(vk_sample.T, hk_sample) / batch_size
+
+        # 2. パラメータ更新（Adam）
+        beta1 = CONFIG["adam_beta1"]
+        beta2 = CONFIG["adam_beta2"]
+        eps = CONFIG["adam_eps"]
+        self.adam_t += 1
+        t = self.adam_t
+
+        # 1次モーメント m（勾配の移動平均）と 2次モーメント v（勾配の2乗の移動平均）を更新
+        self.m_b = beta1 * self.m_b + (1 - beta1) * db
+        self.v_b = beta2 * self.v_b + (1 - beta2) * db**2
+        self.m_c = beta1 * self.m_c + (1 - beta1) * dc
+        self.v_c = beta2 * self.v_c + (1 - beta2) * dc**2
+        self.m_w = beta1 * self.m_w + (1 - beta1) * dw
+        self.v_w = beta2 * self.v_w + (1 - beta2) * dw**2
+
+        # バイアス補正（m, v を0で初期化しているため、学習初期に値が小さくなりすぎるのを補正する）
+        m_b_hat = self.m_b / (1 - beta1**t)
+        v_b_hat = self.v_b / (1 - beta2**t)
+        m_c_hat = self.m_c / (1 - beta1**t)
+        v_c_hat = self.v_c / (1 - beta2**t)
+        m_w_hat = self.m_w / (1 - beta1**t)
+        v_w_hat = self.v_w / (1 - beta2**t)
+
+        # パラメータ更新（対数尤度の最大化なので、update_sgd と同じく「+=」で勾配上昇）
+        self.visible_bias += self.learning_rate * m_b_hat / (np.sqrt(v_b_hat) + eps)
+        self.hidden_bias += self.learning_rate * m_c_hat / (np.sqrt(v_c_hat) + eps)
+        self.weights += self.learning_rate * m_w_hat / (np.sqrt(v_w_hat) + eps)
+    # ===== 【Adam追加】ここまで =====
+
+
     def log_likelihood(self, train_data, ln_Z):
         n_samples = train_data.shape[0]
         p_term = np.mean(train_data @ self.visible_bias + np.sum(np.log(2 * np.cosh(train_data @ self.weights + self.hidden_bias)), axis=1), axis=0)
@@ -483,7 +560,7 @@ for alpha, beta in zip(CONFIG["alpha_list"], CONFIG["beta_max"]):
     # beta_max / np.sqrt(num_visible + num_hidden)
 
     beta_conditions = [
-        # (f"{alpha}_fix", np.sqrt(n_v + n_h)*0.1),
+        (f"{alpha}_fix", np.sqrt(n_v + n_h)*0.1),
         (f"{alpha}_/4", beta/4),
         (f"{alpha}_1", beta),
         (f"{alpha}_4", 4*beta)
@@ -511,7 +588,8 @@ for alpha, beta in zip(CONFIG["alpha_list"], CONFIG["beta_max"]):
 
             batch_size = CONFIG["batch_size"] #: データセットのバッチサイズ
             # if CONFIG["gradient_method"] == "cd":
-            if CONFIG["optimizer"] == "sgd":
+            # if CONFIG["optimizer"] == "sgd":  # 【Adam追加に伴い変更】元の条件
+            if CONFIG["optimizer"] in ("sgd", "adam"):  # 【Adam追加に伴い変更】"adam" も受け付ける
 
                 for epoch in range(epochs):
                     # 1. 分配関数と対数尤度の計算（全手法共通・エポックあたり1回）
@@ -527,12 +605,20 @@ for alpha, beta in zip(CONFIG["alpha_list"], CONFIG["beta_max"]):
 
                     for i in range(0, n_samples, batch_size):
                         batch_data = shuffled_data[i : i + batch_size]
-                        model.update_sgd(batch_data, ln_Z=ln_Z)
+                        # model.update_sgd(batch_data, ln_Z=ln_Z)  # 【Adam追加に伴い変更】元のコード
+
+                        # ===== 【Adam追加】optimizer に応じて更新メソッドを切り替え =====
+                        if CONFIG["optimizer"] == "sgd":
+                            model.update_sgd(batch_data, ln_Z=ln_Z)
+                        elif CONFIG["optimizer"] == "adam":
+                            model.update_adam(batch_data, ln_Z=ln_Z)
+                        # ===== 【Adam追加】ここまで =====
 
                     if (epoch + 1) % prog == 0:
                         print("■", end="", flush=True)
             else:
-                sys.exit("Error: Unsupported optimizer. Please choose 'sgd'.")
+                # sys.exit("Error: Unsupported optimizer. Please choose 'sgd'.")  # 【Adam追加に伴い変更】元のコード
+                sys.exit("Error: Unsupported optimizer. Please choose 'sgd' or 'adam'.")  # 【Adam追加に伴い変更】
 
         ll_mean = np.mean(ll_array, axis=0)
         # print()

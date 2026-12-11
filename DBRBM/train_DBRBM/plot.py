@@ -2,7 +2,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 # 1行目のCONFIG設定行をスキップして、2行目をヘッダーとしてCSVを読み込む
-df = pd.read_csv('results.csv', skiprows=1)
+df = pd.read_csv('claude_results_toy_9.csv', skiprows=1)
 # df = pd.read_csv('results_diabetes_3.csv', skiprows=1)
 # df = pd.read_csv('results_wine_2.csv', skiprows=1)
 
@@ -10,10 +10,10 @@ df = pd.read_csv('results.csv', skiprows=1)
 x = df['epoch']
 
 # mode選択
-mode = "3" # "4" , "3" , "2"
+mode = "4" # "4" , "3" , "2"
 
 # y軸の範囲を設定
-lim_y = False
+lim_y = True
 y_bottom = -12
 y_top = -5
 
@@ -29,8 +29,8 @@ for i, alpha in enumerate(alpha_values):
     # i=0 (alpha=0.5): 列1, 2, 3 (0始まりのインデックスを使用)
     # i=1 (alpha=1.0): 列4, 5, 6
     # i=2 (alpha=2.0): 列7, 8, 9
-    col_start = i * 3 + 1
-    col_end = col_start + 3
+    col_start = i * 4 + 1
+    col_end = col_start + 4
     
     if mode == "4":
         line_style = [ "-.", "--", "-", ":"]
